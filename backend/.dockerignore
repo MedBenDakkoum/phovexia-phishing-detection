@@ -20,6 +20,17 @@ db.sqlite3
 # files (Docker copies image content into an empty named volume on 1st use).
 media/
 
+# ML model bundle (weights *.pth/*.joblib, rules sample *.parquet, golden
+# screenshots): mounted READ-ONLY at runtime only (inference /artifacts,
+# web+worker /app/demo_samples). It must NEVER be baked into an image that
+# is published to Docker Hub (no model weight, no dataset).
+ml_artifacts/
+
+# Local quality artefacts (not runtime code).
+reports/
+htmlcov/
+perf/
+
 # Python caches / test artefacts.
 **/__pycache__/
 **/*.py[cod]

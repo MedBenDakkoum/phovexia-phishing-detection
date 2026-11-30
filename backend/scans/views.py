@@ -159,34 +159,23 @@ class ScanPagination(PageNumberPagination):
     page_size_query_param = "page_size"
     max_page_size = 100
 
-
+                                #(HTTP: GET, POST): DRF did that.
 class ScanListCreateView(generics.ListCreateAPIView):
-    """POST = submit a URL (US12/13/14/15); GET = my scans, filtered (US29)."""
-
     queryset = Scan.objects.all()
     serializer_class = ScanSerializer
     pagination_class = ScanPagination
     permission_classes: ClassVar[list] = [IsEndUser]
-    # Step 12 (US54): the same defaults as everywhere (anon 30/min, user
-    # 120/min) PLUS the per-API-key bucket (60/min per key). The key
-    # throttle is a no-op for JWT and anonymous requests.
-    throttle_classes: ClassVar[list] = [
-        AnonRateThrottle,
-        UserRateThrottle,
-        ApiKeyRateThrottle,
-    ]
-    # Step 8b: django-filter (q, verdict, status, created_after, created_before)
-    # then the ordering whitelist. Both operate on the owner-scoped queryset.
+    throttle_classes: ClassVar[list] = [ #RL
+        AnonRateThrottle, #Non Auth
+        UserRateThrottle, #auth"
+        ApiKeyRateThrottle,#Selon API
+    ]                                   #Defines Filter Mechanism
     filter_backends: ClassVar[list] = [DjangoFilterBackend, OrderingFilter]
     filterset_class = ScanFilter
     ordering_fields: ClassVar[list[str]] = ORDERING_WHITELIST
     ordering: ClassVar[list[str]] = ["-created_at", "-id"]
 
     def get_queryset(self):
-        # Owner scope only (US29/ISO-6.6): filtering and ordering are the job
-        # of the filter backends above, so no client input can widen the query.
-        # Step 10: two correlated subqueries add the review flags (no N+1).
-        # Local import: reviews.views already imports this module.
         from reviews.services import annotate_report_flags
 
         return annotate_report_flags(self.queryset.filter(owner=self.request.user))
@@ -244,6 +233,7 @@ class ScanListCreateView(generics.ListCreateAPIView):
     def get(self, request, *args, **kwargs):
         return super().get(request, *args, **kwargs)
 
+                                     # named params 
     def create(self, request, *args, **kwargs):
         input_serializer = ScanCreateSerializer(data=request.data)
         if not input_serializer.is_valid():

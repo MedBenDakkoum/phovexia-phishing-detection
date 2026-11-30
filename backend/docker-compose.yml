@@ -237,18 +237,28 @@ services:
 
   nginx:
     profiles: ["full"]
-    image: nginx:1.29-alpine
+    # Built from frontend/Dockerfile (multi-stage Vite build + unprivileged
+    # nginx). The image is self-contained (SPA + nginx.conf baked at 8080),
+    # and the local `docker cp frontend/dist/. backend-nginx-1:...` workflow
+    # still targets the same /usr/share/nginx/html path.
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    image: phishing-frontend:local
     ports:
-      - "127.0.0.1:8080:80"
+      - "127.0.0.1:8080:8080"
     volumes:
+      # Single source of truth for local routing edits; the image carries an
+      # identical fallback copy (frontend/nginx.conf).
       - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
       - static_volume:/app/staticfiles:ro
     depends_on:
       web:
         condition: service_healthy
     # End-to-end check: the request is proxied to gunicorn and must answer 200.
+    # Port 8080 = the unprivileged nginx port (uid 101).
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/api/health/ || exit 1"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/api/health/ || exit 1"]
       interval: 15s
       timeout: 5s
       start_period: 15s
