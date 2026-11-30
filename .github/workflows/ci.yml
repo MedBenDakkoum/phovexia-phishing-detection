@@ -170,3 +170,309 @@ jobs:
           -e INFERENCE_API_KEY=ci-inference-key-test
           -e INFERENCE_URL=http://inference:8000
           phishing-backend:ci bash -c "python manage.py migrate --noinput && python manage.py migrate --check --noinput"
+
+  # ============================ CD: publish ==============================
+  # Builds and pushes the four runtime images to Docker Hub. It only runs
+  # on a push to main or on a v* tag: pull_request (and forks) never execute
+  # it, so no Docker Hub secret is ever exposed to a PR.
+  release:
+    name: release ${{ matrix.image }} (Docker Hub)
+    needs: [quality, backend, docker]
+    if: >-
+      github.event_name != 'pull_request'
+      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Stage names are explicit: collector must publish `base` (the
+          # `test` stage is its pytest suite), never the last stage.
+          - image: backend
+            context: backend
+            target: runtime
+          - image: collector
+            context: collector
+            target: base
+          - image: inference
+            context: inference
+            target: runtime
+          - image: frontend
+            context: frontend
+            target: runtime
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Docker metadata (tags + OCI labels)
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ secrets.DOCKERHUB_USERNAME }}/phishing-${{ matrix.image }}
+          tags: |
+            type=sha,prefix=sha-,format=short
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+          labels: |
+            org.opencontainers.image.title=phishing-${{ matrix.image }}
+            org.opencontainers.image.description=Phish360 multimodal phishing detection - ${{ matrix.image }}
+
+      - name: Build and push (linux/amd64)
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          target: ${{ matrix.target }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Publish the digest in the job summary
+        run: |
+          {
+            echo "### \`phishing-${{ matrix.image }}\`"
+            echo ""
+            echo "| Version | Digest |"
+            echo "|---|---|"
+            echo "| \`${{ steps.meta.outputs.version }}\` | \`${{ steps.build.outputs.digest }}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ========================= CD: ephemeral deploy ========================
+  # Pulls the images just published and runs the minimum stack with the MOCK
+  # model. inference and collector are NOT started on purpose: the model
+  # bundle is never published, and neither is anything they need at runtime.
+  # The environment key makes GitHub record a Deployment on the "staging"
+  # environment. Everything here is disposable (down -v only in this job).
+  deploy-staging:
+    name: deploy staging (ephemeral, mock model)
+    needs: release
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: staging
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Generate throwaway env files (random secrets, never echoed)
+        run: |
+          cp backend/.env.example backend/.env
+          cp collector/collector.env.example collector/collector.env
+
+          SECRET_KEY=$(openssl rand -hex 32)
+          DB_PASSWORD=$(openssl rand -hex 16)
+          REDIS_PASSWORD=$(openssl rand -hex 16)
+          INFERENCE_API_KEY=$(openssl rand -hex 24)
+          COLLECTOR_API_KEY=$(openssl rand -hex 24)
+          N8N_ENCRYPTION_KEY=$(openssl rand -hex 32)
+
+          echo "::add-mask::$SECRET_KEY"
+          echo "::add-mask::$DB_PASSWORD"
+          echo "::add-mask::$REDIS_PASSWORD"
+          echo "::add-mask::$INFERENCE_API_KEY"
+          echo "::add-mask::$COLLECTOR_API_KEY"
+          echo "::add-mask::$N8N_ENCRYPTION_KEY"
+
+          sed -i "s|^SECRET_KEY=.*|SECRET_KEY=$SECRET_KEY|" backend/.env
+          sed -i "s|^DB_PASSWORD=.*|DB_PASSWORD=$DB_PASSWORD|" backend/.env
+          sed -i "s|^REDIS_PASSWORD=.*|REDIS_PASSWORD=$REDIS_PASSWORD|" backend/.env
+          sed -i "s|^INFERENCE_API_KEY=.*|INFERENCE_API_KEY=$INFERENCE_API_KEY|" backend/.env
+          sed -i "s|^COLLECTOR_API_KEY=.*|COLLECTOR_API_KEY=$COLLECTOR_API_KEY|" backend/.env
+          sed -i "s|^N8N_ENCRYPTION_KEY=.*|N8N_ENCRYPTION_KEY=$N8N_ENCRYPTION_KEY|" backend/.env
+          sed -i "s|^DOCKERHUB_USERNAME=.*|DOCKERHUB_USERNAME=${{ secrets.DOCKERHUB_USERNAME }}|" backend/.env
+          sed -i "s|^IMAGE_TAG=.*|IMAGE_TAG=sha-${GITHUB_SHA::7}|" backend/.env
+          sed -i "s|^COLLECTOR_API_KEY=.*|COLLECTOR_API_KEY=$COLLECTOR_API_KEY|" collector/collector.env
+
+          # Compose bind-mounts this folder read-only; an empty directory is
+          # enough because the demo bundle is not used here.
+          mkdir -p backend/ml_artifacts/golden
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Pull the published images (release override, no build)
+        working-directory: backend
+        run: |
+          docker compose -f docker-compose.yml \
+            -f ../collector/docker-compose.collector.yml \
+            -f docker-compose.release.yml --profile full \
+            pull db redis migrate web worker beat nginx inference collector
+
+      - name: Start the minimum stack (no inference, no collector)
+        working-directory: backend
+        run: |
+          docker compose -f docker-compose.yml \
+            -f ../collector/docker-compose.collector.yml \
+            -f docker-compose.release.yml --profile full \
+            up -d --no-build db redis migrate web worker beat nginx
+
+      - name: Wait for health (max 180 s)
+        working-directory: backend
+        run: |
+          cid() {
+            docker compose -f docker-compose.yml \
+              -f ../collector/docker-compose.collector.yml \
+              -f docker-compose.release.yml --profile full ps -aq "$1"
+          }
+          deadline=$((SECONDS + 180))
+          while [ $SECONDS -lt $deadline ]; do
+            web=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$(cid web)" 2>/dev/null || echo missing)
+            ngx=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$(cid nginx)" 2>/dev/null || echo missing)
+            mig=$(docker inspect --format '{{.State.Status}}/{{.State.ExitCode}}' "$(cid migrate)" 2>/dev/null || echo missing)
+            echo "web=$web nginx=$ngx migrate=$mig"
+            if [ "$web" = "healthy" ] && [ "$ngx" = "healthy" ] && [ "$mig" = "exited/0" ]; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::web/nginx not healthy or migrate not exited 0 after 180 s"
+          exit 1
+
+      - name: Smoke test (mock model)
+        env:
+          SMOKE_EXPECT_MOCK: "1"
+        run: |
+          set +e
+          python deploy/smoke_test.py http://127.0.0.1:8080
+          code=$?
+          echo "SMOKE_EXIT=$code" >> "$GITHUB_ENV"
+          exit $code
+
+      - name: Print last 200 log lines (web, worker, nginx)
+        if: failure()
+        working-directory: backend
+        run: |
+          for service in web worker nginx; do
+            echo "===== $service ====="
+            docker compose -f docker-compose.yml \
+              -f ../collector/docker-compose.collector.yml \
+              -f docker-compose.release.yml --profile full \
+              logs --no-color --tail=200 "$service" || true
+          done
+
+      - name: Collect logs
+        if: always()
+        working-directory: backend
+        run: |
+          mkdir -p ../deploy-logs
+          for service in web worker nginx; do
+            docker compose -f docker-compose.yml \
+              -f ../collector/docker-compose.collector.yml \
+              -f docker-compose.release.yml --profile full \
+              logs --no-color --tail=200 "$service" > "../deploy-logs/$service.log" 2>&1 || true
+          done
+
+      - name: Job summary (images, digests, smoke)
+        if: always()
+        working-directory: backend
+        run: |
+          tag="sha-${GITHUB_SHA::7}"
+          {
+            echo "## Deploy staging (ephemeral)"
+            echo ""
+            echo "| Image | Tag | Digest |"
+            echo "|---|---|---|"
+            for name in backend collector inference frontend; do
+              ref="${{ secrets.DOCKERHUB_USERNAME }}/phishing-$name:$tag"
+              digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$ref" 2>/dev/null || echo missing)
+              echo "| \`phishing-$name\` | \`$tag\` | \`$digest\` |"
+            done
+            echo ""
+            echo "- Smoke: **${SMOKE_EXIT:-not run}** (0 = success)"
+            echo "- Modèle : simulé (le bundle n'est jamais publié)"
+            echo "- Not started on purpose: \`inference\`, \`collector\` (no bundle in CI)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload deploy logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: deploy-staging-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: deploy-logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Tear down the ephemeral stack
+        if: always()
+        working-directory: backend
+        run: |
+          docker compose -f docker-compose.yml \
+            -f ../collector/docker-compose.collector.yml \
+            -f docker-compose.release.yml --profile full \
+            down -v --remove-orphans
+
+  # ====================== OPTIONAL: vulnerability report =================
+  # Report only: exit-code 0 and continue-on-error, so it never blocks the
+  # pipeline. Pinned to the latest release of trivy-action (0.36.0, verified
+  # on github.com/aquasecurity/trivy-action/releases/latest); its tags are
+  # 0.x releases, so there is no "major" to pin to.
+  trivy:
+    name: trivy ${{ matrix.image }} (report only)
+    needs: release
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [backend, collector, inference, frontend]
+    steps:
+      - name: Compute published tag
+        id: tag
+        run: echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Trivy scan (report only)
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          image-ref: ${{ secrets.DOCKERHUB_USERNAME }}/phishing-${{ matrix.image }}:${{ steps.tag.outputs.tag }}
+          format: table
+          output: trivy-${{ matrix.image }}.txt
+          exit-code: "0"
+          severity: CRITICAL,HIGH
+          scanners: vuln
+          ignore-unfixed: true
+
+      - name: Add the report to the job summary
+        if: always()
+        run: |
+          {
+            echo "### Trivy \`phishing-${{ matrix.image }}\` (report only)"
+            echo ""
+            if [ -f "trivy-${{ matrix.image }}.txt" ]; then
+              echo '```'
+              cat "trivy-${{ matrix.image }}.txt"
+              echo '```'
+            else
+              echo "No report generated."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
