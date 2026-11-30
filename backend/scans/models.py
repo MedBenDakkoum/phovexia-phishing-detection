@@ -10,7 +10,7 @@ VERDICT_CHOICES = (
     ("phishing", "Phishing"),
     ("legitimate", "Legitimate"),
     ("uncertain", "Uncertain"),
-)
+)     #store      #show
 
 
 class Scan(models.Model):
@@ -21,10 +21,6 @@ class Scan(models.Model):
         FAST = "fast"
         FULL = "full"
 
-    # Step 11 (US41): where the verdict came from. BLOCKLIST = the domain was
-    # already actively blocked, so no model ran and no task was queued.
-    # BRAND_POLICY = a transparent non-DL brand rule adjusted the final verdict
-    # (the raw model output is kept in model_verdict/model_score).
     class DetectionSource(models.TextChoices):
         MODEL = "model", "Model"
         BLOCKLIST = "blocklist", "Blocklist"
@@ -45,13 +41,10 @@ class Scan(models.Model):
         BLOCKED = "blocked"
         FAILED = "failed"
     
-    # Class-level manager for default queries
     objects = models.Manager()
     
-    # Fields
     id = models.BigAutoField(primary_key=True)
-    # Public identifier exposed by the API: a UUID is not enumerable, unlike
-    # the sequential integer primary key which stays internal (US30 / ISO-6.6).
+    
     public_id = models.UUIDField(
         "Public ID", default=uuid.uuid4, unique=True, editable=False
     )
@@ -71,11 +64,6 @@ class Scan(models.Model):
         "Verdict", max_length=20, choices=VERDICT_CHOICES, null=True, blank=True
     )
     score = models.FloatField("Score", null=True, blank=True)
-    # Brand policy (US19): the model output is NEVER erased. `model_verdict`
-    # and `model_score` keep the raw prediction while `verdict`/`score` hold
-    # the FINAL decision (possibly adjusted by a transparent brand rule).
-    # `policy_flags` is a JSON list of machine-readable flags, `policy_note` a
-    # short French explanation for the UI. Empty when no rule applied.
     model_verdict = models.CharField(
         "Model verdict",
         max_length=20,
@@ -92,19 +80,13 @@ class Scan(models.Model):
         choices=DetectionSource.choices,
         default=DetectionSource.MODEL,
     )
-    # Step 12 (US48): label of the ModelVersion that produced the verdict
-    # (filled at prediction time from the active version). Empty for
-    # blocklist verdicts (no model ran) and for scans not yet predicted.
+    
     model_version = models.CharField("Model version", max_length=50, blank=True, default="")
-    # US17/US20: version of the verified model bundle that ran (from inference
-    # /health), distinct from the ModelVersion label. Empty for MOCK/blocklist.
     model_bundle_version = models.CharField(
         "Model bundle version", max_length=100, blank=True, default=""
     )
     error_message = models.TextField("Error message", null=True, blank=True)
-    # US17: the URL the collector actually reached (after redirects), the
-    # captured signals and the per-modality probabilities. Raw HTML and text
-    # are deliberately NOT stored.
+    
     final_url = models.URLField("Final URL", max_length=2048, blank=True, default="")
     signals = models.JSONField("Captured signals", default=dict, blank=True)
     probabilities = models.JSONField(
@@ -112,24 +94,18 @@ class Scan(models.Model):
     )
     partial = models.BooleanField("Partial result", default=False)
     reason_code = models.CharField("Reason code", max_length=64, blank=True, default="")
-    # ISO-6.5: number of the current/last attempt (0 = first run). Retries are
-    # scheduled by the task with a countdown; this counter makes a duplicate
-    # delivery of attempt N a no-op instead of a parallel run.
+    
     retry_count = models.PositiveSmallIntegerField("Retry count", default=0)
-    # US20: relative path under MEDIA_ROOT (screenshots/<public_id>.png), or
-    # empty when none was captured or it failed validation.
+    
     screenshot_path = models.CharField(
         "Screenshot path", max_length=500, blank=True, default=""
     )
     collected_at = models.DateTimeField("Collected at", null=True, blank=True)
-    # Demo (docs/DEMO_RUNBOOK.md): id of the golden sample that produced this
-    # row ("" for every real scan). Makes load_demo_samples idempotent and is
-    # never exposed as an identifier to clients.
+   
     demo_sample_id = models.CharField(
         "Demo sample ID", max_length=64, blank=True, default="", db_index=True
     )
-    # Step 10 (US34 / BR-04): human review outcome. Owner-facing data never
-    # includes the analyst identity, only the decision itself (ISO-6.6).
+    
     reviewed_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

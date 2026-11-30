@@ -1,0 +1,46 @@
+# Release override: run the stack from images published on Docker Hub
+# instead of building them locally.
+#
+#   docker compose -f backend/docker-compose.yml \
+#     -f collector/docker-compose.collector.yml \
+#     -f backend/docker-compose.release.yml \
+#     --profile full up -d db redis migrate web worker beat nginx inference collector
+#
+# `build: !reset null` removes the base-file build context (Compose >= 2.24)
+# so NOTHING is compiled; only `docker compose pull` is needed.
+# Every other setting (networks, read-only rootfs, cap_drop, healthchecks,
+# mem/pids limits, 127.0.0.1-only ports) is inherited unchanged from the base
+# and collector files.
+#
+# The one-shot CI suites (inference-tests, collector-tests) are deliberately
+# NOT republished; start production with an explicit service list (as above)
+# or leave them to GitHub Actions.
+#
+# Required: DOCKERHUB_USERNAME in backend/.env (or in the environment).
+# Optional: IMAGE_TAG (default: latest).
+services:
+  # Shared backend image for the API and every Celery process.
+  migrate:
+    image: ${DOCKERHUB_USERNAME:?DOCKERHUB_USERNAME must be set in backend/.env}/phishing-backend:${IMAGE_TAG:-latest}
+  web:
+    build: !reset null
+    image: ${DOCKERHUB_USERNAME:?DOCKERHUB_USERNAME must be set in backend/.env}/phishing-backend:${IMAGE_TAG:-latest}
+  worker:
+    image: ${DOCKERHUB_USERNAME:?DOCKERHUB_USERNAME must be set in backend/.env}/phishing-backend:${IMAGE_TAG:-latest}
+  beat:
+    image: ${DOCKERHUB_USERNAME:?DOCKERHUB_USERNAME must be set in backend/.env}/phishing-backend:${IMAGE_TAG:-latest}
+
+  # SPA + non-root nginx (baked configuration, port 8080 in-container).
+  nginx:
+    build: !reset null
+    image: ${DOCKERHUB_USERNAME:?DOCKERHUB_USERNAME must be set in backend/.env}/phishing-frontend:${IMAGE_TAG:-latest}
+
+  # CPU inference service (weights still mounted read-only at runtime).
+  inference:
+    build: !reset null
+    image: ${DOCKERHUB_USERNAME:?DOCKERHUB_USERNAME must be set in backend/.env}/phishing-inference:${IMAGE_TAG:-latest}
+
+  # Collector sandbox (defined by collector/docker-compose.collector.yml).
+  collector:
+    build: !reset null
+    image: ${DOCKERHUB_USERNAME:?DOCKERHUB_USERNAME must be set in backend/.env}/phishing-collector:${IMAGE_TAG:-latest}

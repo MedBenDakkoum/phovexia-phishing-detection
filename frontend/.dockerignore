@@ -1,0 +1,20 @@
+# Dependencies and build output are recreated inside the image.
+node_modules/
+dist/
+
+# Never bake a local environment file.
+.env
+.env.*
+!.env.example
+
+# Test / E2E artefacts.
+e2e/
+test-results/
+reports/
+playwright-report/
+playwright/.cache/
+
+# VCS / caches.
+.git/
+.gitignore
+**/__pycache__/

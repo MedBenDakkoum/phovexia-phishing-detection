@@ -189,3 +189,74 @@ docker compose exec -T worker python manage.py shell -c "from django.core.mail i
 ```
 
 Isolement vérifié : `n8n` joint `mailpit:1025` (SMTP, sans TLS ni auth) ; `db`, `redis`, `inference` et `collector` ne résolvent pas `mailpit` (DNS_FAIL / TCP_BLOCKED). Ne jamais lancer `docker compose down -v`.
+
+## DAST (OWASP ZAP baseline)
+
+Scan passif de l'application en cours d'execution (stack Docker deja lancee), rapports dans `docs/evidence/dast_zap_baseline.*` :
+
+```
+cd backend
+.\deploy\security\zap-baseline.ps1
+```
+
+Equivalent Linux/CI :
+
+```
+cd backend
+sh deploy/security/zap-baseline.sh
+```
+
+Codes de sortie ZAP : `0` = aucun probleme, `2` = avertissements seulement, `1` = echec a corriger.
+
+## Déploiement depuis Docker Hub
+
+Renseigner `DOCKERHUB_USERNAME` (et éventuellement `IMAGE_TAG`) dans `backend/.env` avant toute commande de cette section.
+
+Télécharger les quatre images publiées (backend, collector, inference, frontend) sans rien construire :
+
+```
+cd backend
+docker compose -f docker-compose.yml -f ..\collector\docker-compose.collector.yml -f docker-compose.release.yml --profile full pull
+```
+
+Démarrer la pile depuis les images téléchargées (liste explicite, pour ne pas lancer les suites de test CI) :
+
+```
+cd backend
+docker compose -f docker-compose.yml -f ..\collector\docker-compose.collector.yml -f docker-compose.release.yml --profile full up -d db redis migrate web worker beat nginx inference collector
+```
+
+Lancer le smoke test de déploiement contre l'entrée publique nginx :
+
+```
+cd ..
+python .\deploy\smoke_test.py http://127.0.0.1:8080
+```
+
+Mettre à jour vers un nouveau tag (télécharger les images du tag) :
+
+```
+cd backend
+$env:IMAGE_TAG='v1.2.3'; docker compose -f docker-compose.yml -f ..\collector\docker-compose.collector.yml -f docker-compose.release.yml --profile full pull
+```
+
+Recréer les services applicatifs avec le nouveau tag :
+
+```
+cd backend
+$env:IMAGE_TAG='v1.2.3'; docker compose -f docker-compose.yml -f ..\collector\docker-compose.collector.yml -f docker-compose.release.yml --profile full up -d db redis migrate web worker beat nginx inference collector
+```
+
+Arrêter la pile sans supprimer les volumes (ne jamais utiliser `down -v`) :
+
+```
+cd backend
+docker compose -f docker-compose.yml -f ..\collector\docker-compose.collector.yml -f docker-compose.release.yml --profile full stop
+```
+
+En CI sans bundle de modèle, accepter explicitement le modèle mock :
+
+```
+cd ..
+$env:SMOKE_EXPECT_MOCK='1'; python .\deploy\smoke_test.py http://127.0.0.1:8080
+```

@@ -608,5 +608,6 @@ def enqueue_scan(scan: Scan) -> None:
 
     transaction.on_commit: if the caller is inside an atomic block the task
     is delayed until commit, so the worker can never see a missing row.
-    """
+    """                                            #id
     transaction.on_commit(lambda: run_scan.delay(scan.pk))
+                               #celery task --> message broker(redis)

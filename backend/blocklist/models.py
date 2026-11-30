@@ -94,4 +94,4 @@ class ProtectedBrand(models.Model):
         ordering: ClassVar[list[str]] = ["name"]
 
     def __str__(self) -> str:
-        return f"{self.name} <{self.domain}>"
+            return f"{self.name} <{   self.domain  }>"

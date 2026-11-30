@@ -1,20 +1,3 @@
-"""Step 13 - password reset business logic (US5) + per-email throttle.
-
-Rules enforced here (the views stay thin):
-- request_password_reset(email): the lookup, the token and the email happen
-  INSIDE the Celery task, so the HTTP response time can never reveal
-  whether the account exists (no enumeration).
-- confirm_password_reset(uid, token, new_password): the token is checked
-  under a row lock; it works only ONCE (Django's PasswordResetTokenGenerator
-  folds the password hash into the token, so changing the password
-  invalidates it); every outstanding refresh token is blacklisted.
-- An invalid, expired, already-used token OR a suspended account all raise
-  the SAME InvalidResetToken -> the endpoint answers the same 400 (never
-  says which).
-- hit_email_throttle(email): 3 requests/hour per HASHED email address
-  (cache counter, atomic add/incr pattern like BR-02); the identity is the
-  typed address hashed with SHA-256, so the cache never stores a raw email.
-"""
 from __future__ import annotations
 
 import hashlib
